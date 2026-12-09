@@ -232,6 +232,8 @@ class IceTransportController
   // reservation alive across asynchronous decode, including drops and resets.
   struct DecodeBacklog {
     std::atomic<int> pending{0};
+    std::atomic<int64_t> last_output_ms{0};
+    std::atomic<int64_t> last_recovery_ms{0};
     int64_t last_submission_ms = 0;  // Accessed only on the RTP delivery thread.
   };
   struct DecodeReservation {

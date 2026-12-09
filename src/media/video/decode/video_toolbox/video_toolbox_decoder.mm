@@ -85,7 +85,10 @@ class VideoToolboxDecoder::Impl {
   Impl(std::shared_ptr<SystemClock> clock, bool native_video_output, VideoCodecType codec);
   ~Impl();
 
-  void RecoverAtKeyFrame() { session_needs_recovery_.store(true); }
+  void RecoverAtKeyFrame() {
+    recovery_reason_.store(1);
+    session_needs_recovery_.store(true);
+  }
   int Init();
   int Decode(std::unique_ptr<ReceivedFrame> frame,
              std::function<void(const DecodedFrame*)> on_decoded_cb);
@@ -113,6 +116,9 @@ class VideoToolboxDecoder::Impl {
   std::atomic<uint64_t> submitted_frame_count_{0};
   std::atomic<uint64_t> decoded_frame_count_{0};
   std::atomic<bool> session_needs_recovery_{false};
+  // 0=initial, 1=decode backlog, 2=parameter-set change, 3=submit error,
+  // 4=async decode error, 5=AV1 sequence change.
+  std::atomic<int> recovery_reason_{0};
   struct FrameTimestamps {
     int64_t captured_us;
     int64_t received_us;
@@ -220,7 +226,10 @@ int VideoToolboxDecoder::Impl::Decode(
       return fallback->Decode(std::move(received_frame), std::move(on_receive_decoded_frame));
     Av1TemporalUnit unit;
     if (!ReadAv1TemporalUnit(data, size, av1_sequence_, unit)) return -1;
-    if (unit.sequence_changed) session_needs_recovery_.store(true);
+    if (unit.sequence_changed) {
+      recovery_reason_.store(5);
+      session_needs_recovery_.store(true);
+    }
     if (!unit.has_picture) return 0;
     is_keyframe = unit.key_frame;
     if (decode_failed_.load())
@@ -236,7 +245,8 @@ int VideoToolboxDecoder::Impl::Decode(
     const bool configured = av1_ ? !av1_sequence_.obu.empty()
         : (!hevc_ || !last_vps_.empty()) && !last_sps_.empty() && !last_pps_.empty();
     if (!is_keyframe || !configured) return -1;
-    LOG_INFO("Creating/recovering {} decompression session at keyframe", GetDecoderName());
+    LOG_INFO("Creating/recovering {} decompression session at keyframe, reason={}",
+             GetDecoderName(), recovery_reason_.exchange(0));
     if (!CreateSession()) {
       if (av1_) return UseSoftware(std::move(received_frame), std::move(on_receive_decoded_frame), true);
       return -1;
@@ -304,6 +314,7 @@ int VideoToolboxDecoder::Impl::Decode(
   }
   CFRelease(sample_buffer);
   if (status != noErr) {
+    recovery_reason_.store(3);
     session_needs_recovery_.store(true);
     if (av1_) decode_failed_.store(true);
     LOG_ERROR("VTDecompressionSessionDecodeFrame failed, status: {}", status);
@@ -339,6 +350,7 @@ bool VideoToolboxDecoder::Impl::PrepareNalus(const uint8_t* data, size_t size,
       if (!std::equal(nalu.data, nalu.data + nalu.size,
                       parameter_set->begin(), parameter_set->end())) {
         parameter_set->assign(nalu.data, nalu.data + nalu.size);
+        recovery_reason_.store(2);
         session_needs_recovery_.store(true);
       }
       continue;
@@ -458,8 +470,16 @@ bool VideoToolboxDecoder::Impl::CreateSession() {
   if (status != noErr) {
     LOG_ERROR("Failed to create VideoToolbox decompression session, status: {}",
               status);
+    return false;
   }
-  return status == noErr;
+  status = VTSessionSetProperty(decompression_session_,
+                                kVTDecompressionPropertyKey_RealTime,
+                                kCFBooleanTrue);
+  if (status != noErr) {
+    LOG_WARN("Failed to enable real-time VideoToolbox decoding, status: {}",
+             status);
+  }
+  return true;
 }
 
 void VideoToolboxDecoder::Impl::DecodeCallback(void* decompression_output_ref_con,
@@ -486,6 +506,7 @@ void VideoToolboxDecoder::Impl::DecodeCallback(void* decompression_output_ref_co
 
   if (status != noErr) {
     if (impl->av1_) impl->decode_failed_.store(true);
+    impl->recovery_reason_.store(4);
     impl->session_needs_recovery_.store(true);
     LOG_ERROR("Decode callback received error status: {}", status);
     return;

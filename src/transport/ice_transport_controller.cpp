@@ -43,6 +43,12 @@ constexpr int64_t kQueueDelayWindowMs = 1000;
 // new ones back. Two keeps the added delay to roughly two decode intervals
 // while still absorbing normal arrival jitter.
 constexpr int kMaxDecodeBacklog = 2;
+// A short asynchronous decode burst can legitimately fill the backlog. Only
+// reset the decoder when pending outputs have made no progress for long enough
+// to indicate an actual stall; otherwise a recovery keyframe can trigger
+// another session reset and create a keyframe/session storm.
+constexpr int64_t kDecodeBacklogRecoveryDelayMs = 500;
+constexpr int64_t kDecodeBacklogRecoveryIntervalMs = 1000;
 constexpr int64_t kVideoCodecRetryIntervalMs = 1000;
 // Limit regular keyframe bytes independently of the pacer's queue draining.
 constexpr int64_t kDesktopKeyFrameBudgetMs = 180;
@@ -2913,6 +2919,11 @@ void IceTransportController::OnReceiveCompleteFrame(
     return;
   }
 
+  if (reservation->previously_pending == 0) {
+    reservation->backlog->last_output_ms.store(
+        clock_->CurrentTimeMs(), std::memory_order_relaxed);
+  }
+
   std::weak_ptr<IceTransportController> weak_self = shared_from_this();
   task_queue_decode_->PostTask([weak_self, received_frame = std::move(received_frame),
                                 queued = std::move(reservation), channel_name]() mutable {
@@ -2970,7 +2981,21 @@ void IceTransportController::OnReceiveCompleteFrame(
         1, std::memory_order_relaxed);
     if (reservation->previously_pending >= kMaxDecodeBacklog &&
         reservation->backlog->pending > kMaxDecodeBacklog) {
-      codec->RecoverAtKeyFrame();
+      const int64_t now_ms = self->clock_->CurrentTimeMs();
+      const int64_t last_output_ms =
+          reservation->backlog->last_output_ms.load(std::memory_order_relaxed);
+      const int64_t last_recovery_ms =
+          reservation->backlog->last_recovery_ms.load(std::memory_order_relaxed);
+      if (now_ms - last_output_ms >= kDecodeBacklogRecoveryDelayMs &&
+          now_ms - last_recovery_ms >= kDecodeBacklogRecoveryIntervalMs) {
+        reservation->backlog->last_recovery_ms.store(now_ms,
+                                                     std::memory_order_relaxed);
+        LOG_WARN("Decoder backlog stalled on stream [{}]: pending={}, "
+                 "no_output_ms={}; recovering at key frame",
+                 channel_name, reservation->backlog->pending.load(),
+                 now_ms - last_output_ms);
+        codec->RecoverAtKeyFrame();
+      }
     }
     int num_frame_returned = codec->Decode(
         std::move(received_frame),
@@ -2982,6 +3007,10 @@ void IceTransportController::OnReceiveCompleteFrame(
           // Asynchronous decoders deliver here on their own thread, so keep
           // the reset atomic rather than tied to the Decode call.
           stream_context->decode_inputs_without_output.store(0, std::memory_order_relaxed);
+          if (auto self = weak_self.lock()) {
+            reservation->backlog->last_output_ms.store(
+                self->clock_->CurrentTimeMs(), std::memory_order_relaxed);
+          }
           const int64_t decoded_us = decoded_frame->DecodedTimestamp();
           int64_t last = stream_context->last_decode_us.load(std::memory_order_relaxed);
           while (decoded_us > last &&
@@ -4448,7 +4477,7 @@ void IceTransportController::UpdateFecProtection() {
                 ? 0
                 : auxiliary->second
                       .sent_bps[static_cast<size_t>(FecPacketKind::kRtx)];
-        LOG_DEBUG("FEC control: stream={} mode={} reason={} samples={} loss={} "
+        LOG_INFO("FEC control: stream={} mode={} reason={} samples={} loss={} "
                  "rtt={} queue={} feedback_age={} ratio={} media_bps={} "
                  "fec_bps={} rtx_bps={} sent_media_bps={} sent_fec_bps={} "
                  "sent_rtx_bps={} protection_fraction={}",
