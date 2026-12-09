@@ -96,7 +96,9 @@ class VideoToolboxDecoder::Impl {
 
  private:
   void CloseSession();
+  bool CreateFormatDescription(CMVideoFormatDescriptionRef* description);
   bool CreateSession();
+  bool UpdateFormatDescription();
   bool PrepareNalus(const uint8_t* data, size_t size,
                     std::vector<uint8_t>& sample_data, bool& is_keyframe);
   int UseSoftware(std::unique_ptr<ReceivedFrame> frame,
@@ -133,6 +135,7 @@ class VideoToolboxDecoder::Impl {
   std::vector<uint8_t> last_vps_;
   std::vector<uint8_t> last_sps_;
   std::vector<uint8_t> last_pps_;
+  bool parameter_sets_changed_ = false;
 
   FILE* file_nv12_ = nullptr;
   FILE* file_h264_ = nullptr;
@@ -240,6 +243,17 @@ int VideoToolboxDecoder::Impl::Decode(
     size = nal_sample.size();
   }
 
+  if (parameter_sets_changed_ && decompression_session_ &&
+      !session_needs_recovery_.load()) {
+    if (UpdateFormatDescription()) {
+      parameter_sets_changed_ = false;
+    } else {
+      // A changed coded size or chroma format can require a new session.
+      recovery_reason_.store(2);
+      session_needs_recovery_.store(true);
+    }
+  }
+
   if (!decompression_session_ || session_needs_recovery_.load()) {
     // A replacement session cannot use pictures referenced by the old one.
     const bool configured = av1_ ? !av1_sequence_.obu.empty()
@@ -251,6 +265,7 @@ int VideoToolboxDecoder::Impl::Decode(
       if (av1_) return UseSoftware(std::move(received_frame), std::move(on_receive_decoded_frame), true);
       return -1;
     }
+    parameter_sets_changed_ = false;
   }
 
   CMBlockBufferRef block_buffer = nullptr;
@@ -349,9 +364,18 @@ bool VideoToolboxDecoder::Impl::PrepareNalus(const uint8_t* data, size_t size,
     if (parameter_set) {
       if (!std::equal(nalu.data, nalu.data + nalu.size,
                       parameter_set->begin(), parameter_set->end())) {
+        if (!parameter_set->empty()) {
+          const char* set_name = "PPS";
+          if (hevc_ && type == 32) {
+            set_name = "VPS";
+          } else if ((hevc_ && type == 33) || (!hevc_ && type == 7)) {
+            set_name = "SPS";
+          }
+          LOG_INFO("VideoToolbox {} changed: {} -> {} bytes", set_name,
+                   parameter_set->size(), nalu.size);
+        }
         parameter_set->assign(nalu.data, nalu.data + nalu.size);
-        recovery_reason_.store(2);
-        session_needs_recovery_.store(true);
+        parameter_sets_changed_ = true;
       }
       continue;
     }
@@ -400,27 +424,50 @@ void VideoToolboxDecoder::Impl::CloseSession() {
   }
 }
 
-bool VideoToolboxDecoder::Impl::CreateSession() {
-  CloseSession();
-  // WaitForAsynchronousFrames above can deliver errors from the old session.
-  // Clear them only after it has drained; callbacks never recreate a session.
-  session_needs_recovery_.store(false);
+bool VideoToolboxDecoder::Impl::CreateFormatDescription(
+    CMVideoFormatDescriptionRef* description) {
   const uint8_t* sets[] = {last_vps_.data(), last_sps_.data(), last_pps_.data()};
   const size_t sizes[] = {last_vps_.size(), last_sps_.size(), last_pps_.size()};
   OSStatus status;
   if (av1_) {
-    status = CreateAv1Description(av1_sequence_, &format_desc_);
+    status = CreateAv1Description(av1_sequence_, description);
   } else if (hevc_) {
     status = CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-        nullptr, 3, sets, sizes, 4, nullptr, &format_desc_);
+        nullptr, 3, sets, sizes, 4, nullptr, description);
   } else {
     status = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-        nullptr, 2, sets + 1, sizes + 1, 4, &format_desc_);
+        nullptr, 2, sets + 1, sizes + 1, 4, description);
   }
   if (status != noErr) {
     LOG_ERROR("Failed to create {} format description: {}", GetDecoderName(), status);
     return false;
   }
+  return true;
+}
+
+bool VideoToolboxDecoder::Impl::UpdateFormatDescription() {
+  CMVideoFormatDescriptionRef updated_description = nullptr;
+  if (!CreateFormatDescription(&updated_description)) return false;
+  if (!VTDecompressionSessionCanAcceptFormatDescription(decompression_session_,
+                                                         updated_description)) {
+    CFRelease(updated_description);
+    LOG_INFO("VideoToolbox cannot accept the updated format description; "
+             "recreating the session");
+    return false;
+  }
+  if (format_desc_) CFRelease(format_desc_);
+  format_desc_ = updated_description;
+  LOG_INFO("VideoToolbox accepted updated parameter sets without recreating "
+           "the session");
+  return true;
+}
+
+bool VideoToolboxDecoder::Impl::CreateSession() {
+  CloseSession();
+  // WaitForAsynchronousFrames above can deliver errors from the old session.
+  // Clear them only after it has drained; callbacks never recreate a session.
+  session_needs_recovery_.store(false);
+  if (!CreateFormatDescription(&format_desc_)) return false;
 
   VTDecompressionOutputCallbackRecord callback = {};
   callback.decompressionOutputCallback = &DecodeCallback;
