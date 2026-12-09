@@ -507,9 +507,9 @@ bool VideoToolboxDecoder::Impl::CreateSession() {
   CFDictionarySetValue(output_attributes, kCVPixelBufferIOSurfacePropertiesKey,
                        io_surface_properties);
 
-  status = VTDecompressionSessionCreate(nullptr, format_desc_, decoder_spec,
-                                        output_attributes, &callback,
-                                        &decompression_session_);
+  OSStatus status = VTDecompressionSessionCreate(
+      nullptr, format_desc_, decoder_spec, output_attributes, &callback,
+      &decompression_session_);
   CFRelease(io_surface_properties);
   CFRelease(pixel_format_number);
   CFRelease(output_attributes);
