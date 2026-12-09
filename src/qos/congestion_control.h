@@ -106,6 +106,7 @@ class CongestionControl {
   TimeDelta last_estimated_round_trip_time_ = TimeDelta::PlusInfinity();
   Timestamp last_lan_feedback_time_ = Timestamp::MinusInfinity();
   TimeDelta last_lan_wire_rtt_ = TimeDelta::PlusInfinity();
+  Timestamp last_lan_loss_guard_log_ = Timestamp::MinusInfinity();
 
   bool previously_in_alr_ = false;
   bool last_reported_in_alr_ = false;

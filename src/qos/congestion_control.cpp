@@ -19,6 +19,15 @@ constexpr int64_t kLossUpdateInterval = 1000;
 // overshoots from the encoder.
 constexpr float kDefaultPaceMultiplier = 2.5f;
 
+// Random Wi-Fi loss can drive the loss-based estimator down even while the
+// delay estimator and sender window show no congestion. On a verified LAN
+// path, retain a delay-based target in that case, but never let this override
+// hide RTT growth, delay overuse, or congestion-window pushback.
+constexpr TimeDelta kLanLossGuardMaxRtt = TimeDelta::Millis(60);
+constexpr double kLanLossGuardMinEncodingRatio = 0.75;
+constexpr DataRate kLanLossGuardMaxTarget = DataRate::BitsPerSec(6'000'000);
+constexpr TimeDelta kLanLossGuardLogInterval = TimeDelta::Seconds(5);
+
 }  // namespace
 
 BandwidthLimitedCause GetBandwidthLimitedCause(LossBasedState loss_based_state,
@@ -87,6 +96,7 @@ NetworkControlUpdate CongestionControl::SetRelayPath(bool relay_path,
   host_direct_path_ = normalized_host_direct;
   last_lan_feedback_time_ = Timestamp::MinusInfinity();
   last_lan_wire_rtt_ = TimeDelta::PlusInfinity();
+  last_lan_loss_guard_log_ = Timestamp::MinusInfinity();
   lan_low_latency_policy_.Reset();
   probe_controller_->SetRelayPath(relay_path);
   const DataRate start =
@@ -183,20 +193,26 @@ NetworkControlUpdate CongestionControl::OnProcessInterval(ProcessInterval msg) {
   update.probe_cluster_configs.insert(update.probe_cluster_configs.end(),
                                       probes.begin(), probes.end());
 
-  if (msg.at_time - last_diagnostic_time_ >= TimeDelta::Seconds(1)) {
+  if (msg.at_time - last_diagnostic_time_ >= TimeDelta::Seconds(5)) {
     last_diagnostic_time_ = msg.at_time;
     const auto ack = acknowledged_bitrate_estimator_->bitrate();
     const auto loss = loss_tracker_.recent();
     const auto pacing = GetPacingRates(msg.at_time);
-    LOG_DEBUG("BWE state: target_bps={} ack_bps={} in_alr={} limited_cause={} "
-              "settled_lost={} settled_packets={} pacing_bps={} padding_bps={} "
-              "feedback={} lan_direct={}",
-              last_loss_based_target_rate_.bps(), ack ? ack->bps() : 0,
-              start_time_ms.has_value(),
-              last_probe_limited_cause_ ? static_cast<int>(*last_probe_limited_cause_) : -1,
-              loss.lost, loss.packets, pacing.data_rate().bps(),
-              pacing.pad_rate().bps(), first_feedback_received_,
-              lan_low_latency_policy_.active());
+    LOG_INFO("BWE state: target_bps={} raw_loss_target_bps={} "
+             "delay_target_bps={} delay_state={} ack_bps={} in_alr={} "
+             "limited_cause={} settled_lost={} settled_packets={} "
+             "pacing_bps={} padding_bps={} feedback={} lan_direct={}",
+             last_loss_based_target_rate_.bps(),
+             bandwidth_estimation_->target_rate().bps(),
+             delay_based_bwe_->last_estimate().bps(),
+             static_cast<int>(delay_based_bwe_->last_state()),
+             ack ? ack->bps() : 0, start_time_ms.has_value(),
+             last_probe_limited_cause_
+                 ? static_cast<int>(*last_probe_limited_cause_)
+                 : -1,
+             loss.lost, loss.packets, pacing.data_rate().bps(),
+             pacing.pad_rate().bps(), first_feedback_received_,
+             lan_low_latency_policy_.active());
     probe_controller_->LogState(msg.at_time);
   }
 
@@ -503,7 +519,9 @@ void CongestionControl::MaybeTriggerOnNetworkChanged(
   UpdatePacketLoss(at_time);
   uint8_t fraction_loss = bandwidth_estimation_->fraction_loss();
   TimeDelta round_trip_time = bandwidth_estimation_->round_trip_time();
-  DataRate loss_based_target_rate = bandwidth_estimation_->target_rate();
+  const DataRate raw_loss_based_target_rate =
+      bandwidth_estimation_->target_rate();
+  DataRate loss_based_target_rate = raw_loss_based_target_rate;
   LossBasedState loss_based_state = bandwidth_estimation_->loss_based_state();
   // Apply WebRTC's congestion-window pushback to the encoder only. Pacing,
   // probing and ALR continue to use the network estimate, so a slow encoder
@@ -520,14 +538,6 @@ void CongestionControl::MaybeTriggerOnNetworkChanged(
     else
       encoding_rate_ratio_ = std::min(1.0, encoding_rate_ratio_ * 1.05);
   }
-  const DataRate pushback_target_rate = std::min(
-      loss_based_target_rate,
-      std::max(min_data_rate_, loss_based_target_rate * encoding_rate_ratio_));
-
-  DataRate stable_target_rate =
-      bandwidth_estimation_->GetEstimatedLinkCapacity();
-  stable_target_rate = std::min(stable_target_rate, pushback_target_rate);
-
   const bool in_alr =
       alr_detector_->GetApplicationLimitedRegionStartTime().has_value();
   const auto limited_cause = GetBandwidthLimitedCause(
@@ -540,6 +550,41 @@ void CongestionControl::MaybeTriggerOnNetworkChanged(
       at_time - last_lan_feedback_time_ <= LanLowLatencyPolicy::kMaxFeedbackAge;
   const TimeDelta lan_wire_rtt =
       fresh_lan_feedback ? last_lan_wire_rtt_ : TimeDelta::PlusInfinity();
+  const DataRate delay_target_rate = delay_based_bwe_->last_estimate();
+  const bool lan_loss_guard =
+      host_direct_path_ && !relay_path_ && fresh_lan_feedback &&
+      lan_wire_rtt.IsFinite() && lan_wire_rtt <= kLanLossGuardMaxRtt &&
+      !bandwidth_estimation_->IsRttAboveLimit() &&
+      delay_based_bwe_->last_state() != BandwidthUsage::kBwOverusing &&
+      encoding_rate_ratio_ >= kLanLossGuardMinEncodingRatio &&
+      delay_target_rate.IsFinite() &&
+      delay_target_rate > loss_based_target_rate;
+  if (lan_loss_guard) {
+    loss_based_target_rate =
+        std::min(delay_target_rate, kLanLossGuardMaxTarget);
+    if (!last_lan_loss_guard_log_.IsFinite() ||
+        at_time - last_lan_loss_guard_log_ >= kLanLossGuardLogInterval) {
+      last_lan_loss_guard_log_ = at_time;
+      LOG_INFO(
+          "LAN loss-resilient BWE: loss_target_bps={} delay_target_bps={} "
+          "adopted_bps={} wire_rtt_ms={} fraction_loss={} "
+          "encoding_ratio={} delay_state={}",
+          raw_loss_based_target_rate.bps(), delay_target_rate.bps(),
+          loss_based_target_rate.bps(), lan_wire_rtt.ms(),
+          static_cast<int>(fraction_loss), encoding_rate_ratio_,
+          static_cast<int>(delay_based_bwe_->last_state()));
+    }
+  } else {
+    last_lan_loss_guard_log_ = Timestamp::MinusInfinity();
+  }
+
+  const DataRate pushback_target_rate = std::min(
+      loss_based_target_rate,
+      std::max(min_data_rate_, loss_based_target_rate * encoding_rate_ratio_));
+
+  DataRate stable_target_rate =
+      bandwidth_estimation_->GetEstimatedLinkCapacity();
+  stable_target_rate = std::min(stable_target_rate, pushback_target_rate);
   LanLowLatencyPolicy::Input lan_input;
   lan_input.at_time = at_time;
   lan_input.relay_path = relay_path_;
