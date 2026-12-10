@@ -60,7 +60,7 @@ class NackRequester {
       std::optional<uint16_t> through_sequence = std::nullopt) const;
   int64_t RttMs() const { return rtt_.ms(); }
   bool HasRttSample() const { return has_rtt_sample_; }
-  void UpdateRtt(int64_t rtt_ms);
+  void UpdateRtt(int64_t rtt_ms, bool repair_sample = false);
   void ClearUpTo(uint16_t seq_num);
 
  private:
@@ -81,6 +81,7 @@ class NackRequester {
   bool initialized_;
   TimeDelta rtt_;
   bool has_rtt_sample_;
+  bool has_repair_rtt_sample_;
   bool keyframe_request_pending_;
   uint16_t newest_seq_num_;
 };

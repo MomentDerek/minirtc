@@ -51,6 +51,7 @@ NackRequester::NackRequester(std::shared_ptr<Clock> clock)
       initialized_(false),
       rtt_(kDefaultRtt),
       has_rtt_sample_(false),
+      has_repair_rtt_sample_(false),
       keyframe_request_pending_(false),
       newest_seq_num_(0) {}
 
@@ -84,7 +85,7 @@ std::vector<uint16_t> NackRequester::OnReceivedPacket(uint16_t seq_num,
           !nack_list_it->second.sent_at_time.IsInfinite()) {
         const int64_t rtt_sample_ms =
             (clock_->CurrentTime() - nack_list_it->second.sent_at_time).ms();
-        UpdateRtt(rtt_sample_ms);
+        UpdateRtt(rtt_sample_ms, true);
       }
       nack_list_.erase(nack_list_it);
       if (missing_changed) *missing_changed = true;
@@ -163,8 +164,16 @@ std::optional<Timestamp> NackRequester::FirstMissingTime(
   return first;
 }
 
-void NackRequester::UpdateRtt(int64_t rtt_ms) {
+void NackRequester::UpdateRtt(int64_t rtt_ms, bool repair_sample) {
   if (rtt_ms <= 0 || rtt_ms > 2000) {
+    return;
+  }
+  if (repair_sample) {
+    has_repair_rtt_sample_ = true;
+  } else if (has_repair_rtt_sample_) {
+    // RTCP transport RTT can spike with feedback scheduling even while media
+    // retransmissions are flowing promptly. Once actual RTX round-trips are
+    // available, use those for frame recovery deadlines and NACK backoff.
     return;
   }
   if (has_rtt_sample_) {
