@@ -172,14 +172,6 @@ class AmfVideoEncoder final : public MediaCodec {
     bitrate = ClampEncoderTargetBitrate(bitrate, config_.max_bitrate);
     if (!component_ || component_->SetProperty(properties_.bitrate, amf_int64(bitrate)) != AMF_OK)
       return -1;
-    if (codec_ == VideoCodecType::H265) {
-      amf_int64 applied_target = -1;
-      amf_int64 peak = -1;
-      component_->GetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, &applied_target);
-      component_->GetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, &peak);
-      LOG_INFO("AMF HEVC target update: requested={} applied={} peak={}", bitrate,
-               static_cast<int64_t>(applied_target), static_cast<int64_t>(peak));
-    }
     config_.init_bitrate = bitrate;
     return 0;
   }
