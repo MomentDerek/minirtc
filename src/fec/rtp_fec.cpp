@@ -82,7 +82,7 @@ void RtpFecSender::SetProtection(const FecProtectionConfig& config, int64_t now_
   if (config.version < config_.version) return;
   auto next = config;
   next.source_ratio = std::isfinite(next.source_ratio) ?
-      std::clamp(next.source_ratio, 0.0, 0.25) : 0;
+      std::clamp(next.source_ratio, 0.0, 0.35) : 0;
   next.recovery_window_ms = std::clamp<int64_t>(next.recovery_window_ms, 20, 150);
   if (config_.source_ratio > 0 && next.source_ratio < config_.source_ratio)
     credit_bytes_ *= next.source_ratio / config_.source_ratio;

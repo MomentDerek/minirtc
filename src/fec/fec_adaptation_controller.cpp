@@ -162,7 +162,10 @@ FecAdaptationController::Update(FecMode mode, const FecNetworkSnapshot &n) {
     // Conservative initial bands, exercised by erasure/trace tests. These are
     // deployment tuning parameters, not a guarantee that r/k == loss rate.
     const double p = f.loss_rate();
-    desired = p < 0.005   ? 0
+    // Keep a small repair stream active on healthy links. Waiting for the
+    // first loss report and two confirmation rounds leaves a burst loss with
+    // no FEC at all, forcing every missing packet through NACK/RTX.
+    desired = p < 0.005   ? 0.05
               : p < 0.015 ? 0.05
               : p < 0.03  ? 0.10
               : p < 0.05  ? 0.15
@@ -174,8 +177,11 @@ FecAdaptationController::Update(FecMode mode, const FecNetworkSnapshot &n) {
     // protection solely on RTT. There is no remote playout deadline feedback.
     reason = desired == 0 ? FecDecision::kHealthy : FecDecision::kLoss;
   }
+  const bool loss_spike = reason == FecDecision::kLoss &&
+                          desired > ratio_ && f.loss_rate() >= 0.05;
   const bool immediate = mode != FecMode::kAdaptive || !fresh ||
-                         f.samples < 40 || reason == FecDecision::kCongested;
+                         f.samples < 40 || reason == FecDecision::kCongested ||
+                         loss_spike;
   if (immediate) {
     ratio_ = desired;
     candidate_ = -1;
