@@ -917,7 +917,7 @@ void RtpVideoReceiver::MaybeLogRecoveryStats(bool force) {
     std::lock_guard<std::mutex> lock(fec_mtx_);
     if (fec_receiver_) {
       const auto& fec = fec_receiver_->Stats();
-      LOG_DEBUG(
+      LOG_INFO(
           "FEC receive: channel={} source={} repair={} recovered={} expired={} "
           "rejected={} codec_errors={}",
           log_context_, fec.source_packets, fec.repair_packets,
@@ -931,11 +931,13 @@ void RtpVideoReceiver::MaybeLogRecoveryStats(bool force) {
   };
   const uint64_t assembly_frames = take(recovery_assembly_frames_);
   const uint64_t assembly_total_ms = take(recovery_assembly_total_ms_);
+  const uint64_t accepted_rtx_packets =
+      take(recovery_accepted_rtx_packets_);
   if (assembly_frames != 0) {
     LOG_INFO("Video frame assembly: channel={} frames={} "
-             "first_packet_to_complete_avg_ms={}",
+             "first_packet_to_complete_avg_ms={} accepted_rtx={}",
              log_context_, assembly_frames,
-             assembly_total_ms / assembly_frames);
+             assembly_total_ms / assembly_frames, accepted_rtx_packets);
   }
   const uint64_t completed_frames = take(recovery_completed_frames_);
   const uint64_t discarded_frames = take(recovery_discarded_frames_);
@@ -943,8 +945,6 @@ void RtpVideoReceiver::MaybeLogRecoveryStats(bool force) {
   const uint64_t hard_timeouts = take(recovery_hard_timeouts_);
   const uint64_t admission_stalls = take(recovery_admission_stalls_);
   const uint64_t obsolete_packets = take(recovery_obsolete_packets_);
-  const uint64_t accepted_rtx_packets =
-      take(recovery_accepted_rtx_packets_);
   const uint64_t late_rtx_packets = take(recovery_late_rtx_packets_);
   const uint64_t fir_sent = take(recovery_fir_sent_);
   const uint64_t fir_suppressed = take(recovery_fir_suppressed_);
