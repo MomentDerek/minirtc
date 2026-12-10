@@ -939,9 +939,9 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
       return 0;
     }
 
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
     using StageClock = std::chrono::steady_clock;
-    const bool sample_timings = get_logger()->should_log(spdlog::level::debug);
+    const bool sample_timings = get_logger()->should_log(spdlog::level::info);
     const auto copy_start = sample_timings ? StageClock::now() : StageClock::time_point{};
 #endif
     RawFrame raw_frame = native_frame
@@ -951,7 +951,7 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
                                        video_frame->data),
                                    video_frame->size, video_frame->width,
                                    video_frame->height);
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
     const auto copy_us = sample_timings
         ? std::chrono::duration_cast<std::chrono::microseconds>(StageClock::now() - copy_start).count()
         : 0;
@@ -1057,7 +1057,7 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
     std::weak_ptr<StreamContext> weak_context = context;
     std::shared_ptr<TaskQueueLockFree> encode_queue = task_queue_encode_;
 
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
     if (sample_timings) {
       context->encode_copy_timing.Add(clock_->CurrentTimeMs(), copy_us, kQueueDelayWindowMs);
     }
@@ -1073,7 +1073,7 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
     context->encode_frame_queued = true;
     encode_queue->PostTask([weak_self, weak_context, encode_queue, channel_name,
                             force_i_frame, target_resolution, settings_generation,
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
                             sample_timings, timing_generation = context->encode_timing_generation,
 #endif
                             frame = std::move(raw_frame)]() mutable {
@@ -1175,7 +1175,7 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
         std::unique_lock lock(self->stream_senders_mutex_);
         context->applied_input_frame_rate = *input_frame_rate;
       }
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
       const auto encode_start = sample_timings ? StageClock::now() : StageClock::time_point{};
 #endif
       [[maybe_unused]] const int encode_result = context->codec->Encode(
@@ -1201,7 +1201,7 @@ int IceTransportController::SendVideo(const MiniRtcVideoFrame* video_frame,
                 measure_encode_delay, encoded_frame, settings_generation);
           });
       if (encode_result < 0 && force_i_frame) self->FullIntraRequest(channel_name);
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
       if (!sample_timings) return;
       // Attribute the synchronous encode cost. The health log is emitted from
       // inside the Encode() callback above, so it reports the previous frame's
@@ -1667,9 +1667,9 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
   const bool sustained_high_encode_queue_drop =
       VideoAdaptationPolicy::IsFrameHealthPressureSustained(
           now_ms, context->high_encode_queue_drop_since_ms);
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
   if (encoded_frame_rate_window_updated &&
-      get_logger()->should_log(spdlog::level::debug)) {
+      get_logger()->should_log(spdlog::level::info)) {
     const size_t low_frame_rate_window_count =
         VideoAdaptationPolicy::CountLowFrameRateWindows(
             media_config_.max_frame_rate,
@@ -1680,7 +1680,7 @@ void IceTransportController::MaybeDegradeResolutionOnEncodeTime(
     const auto [sync_avg, sync_p95] = context->encode_sync_timing.Summary(since_ms);
     const auto [upload_avg, upload_p95] = context->encoder_upload_timing.Summary(since_ms);
     const auto [submit_avg, submit_p95] = context->encoder_submit_timing.Summary(since_ms);
-    LOG_DEBUG(
+    LOG_INFO(
         "Video frame health: channel={} encoded_fps={} low_windows={}/{} "
         "capture_fps={} pacer_reject_percent={} "
         "encode_queue_drop_percent={} delay_avg_ms={} delay_p95_ms={} "
@@ -2284,6 +2284,36 @@ int IceTransportController::OnVideoEncoded(
     uint64_t settings_generation) {
   if (!is_running_.load()) {
     return -1;
+  }
+
+  const int64_t encoded_now_us = clock_->CurrentTimeUs();
+  const int64_t encoded_captured_us = encoded_frame.CapturedTimestamp();
+  if (encoded_now_us > 0 && encoded_captured_us > 0 &&
+      encoded_now_us >= encoded_captured_us &&
+      encoded_now_us - encoded_captured_us <= 5'000'000) {
+    thread_local int64_t last_encode_stage_log_us = 0;
+    thread_local uint64_t encoded_stage_frames = 0;
+    thread_local int64_t capture_to_encoded_total_us = 0;
+    thread_local int64_t capture_to_encoded_max_us = 0;
+    const int64_t capture_to_encoded_us = encoded_now_us - encoded_captured_us;
+    ++encoded_stage_frames;
+    capture_to_encoded_total_us += capture_to_encoded_us;
+    capture_to_encoded_max_us =
+        std::max(capture_to_encoded_max_us, capture_to_encoded_us);
+    if (last_encode_stage_log_us == 0) {
+      last_encode_stage_log_us = encoded_now_us;
+    } else if (encoded_now_us - last_encode_stage_log_us >= 5'000'000) {
+      LOG_INFO("Video encode stages: channel={} frames={} "
+               "capture_to_encoded_avg_ms={} max={}",
+               channel_name, encoded_stage_frames,
+               capture_to_encoded_total_us /
+                   static_cast<int64_t>(encoded_stage_frames) / 1000,
+               capture_to_encoded_max_us / 1000);
+      last_encode_stage_log_us = encoded_now_us;
+      encoded_stage_frames = 0;
+      capture_to_encoded_total_us = 0;
+      capture_to_encoded_max_us = 0;
+    }
   }
 
   // Asynchronous encoders can finish after the transport has stopped. Avoid
@@ -4478,12 +4508,14 @@ void IceTransportController::UpdateFecProtection() {
                 : auxiliary->second
                       .sent_bps[static_cast<size_t>(FecPacketKind::kRtx)];
         LOG_INFO("FEC control: stream={} mode={} reason={} samples={} loss={} "
-                 "rtt={} queue={} feedback_age={} ratio={} media_bps={} "
+                 "rtt={} queue={} transport_bps={} share_bps={} "
+                 "payload_fraction={} feedback_age={} ratio={} media_bps={} "
                  "fec_bps={} rtx_bps={} sent_media_bps={} sent_fec_bps={} "
                  "sent_rtx_bps={} protection_fraction={}",
                  item.first, int(mode), FecDecisionName(config.reason),
                  network.feedback.samples, network.feedback.loss_rate(), rtt_ms,
-                 queue_ms,
+                 queue_ms, network.transport_bps, share,
+                 network.feedback.payload_fraction,
                  network.feedback.last_feedback_ms < 0
                      ? -1
                      : now_ms - network.feedback.last_feedback_ms,

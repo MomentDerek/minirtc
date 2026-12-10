@@ -380,7 +380,7 @@ class IceTransportController
     int average_encode_queue_delay_ms = 0;
     int p95_encode_queue_delay_ms = 0;
 
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
     // Encode-path stage timings in microseconds, sampled over the same window
     // as the queue delay. Splitting the path is what tells a frame-budget
     // overrun apart: the capture-side copy into RawFrame, the whole synchronous
@@ -537,7 +537,7 @@ class IceTransportController
       encode_backlog_since_ms = 0;
       severe_encode_backlog_since_ms = 0;
       critical_encode_backlog_since_ms = 0;
-#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_DEBUG
+#if SPDLOG_ACTIVE_LEVEL <= SPDLOG_LEVEL_INFO
       ++encode_timing_generation;
       encode_copy_timing.samples.clear();
       encode_sync_timing.samples.clear();

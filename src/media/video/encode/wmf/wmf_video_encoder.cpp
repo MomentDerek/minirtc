@@ -631,6 +631,18 @@ class WmfVideoEncoder::Impl : public WmfTransform {
                config_.init_bitrate, config_.max_frame_rate);
     bitrate_read_only_ = false;
     last_rate_restart_ms_ = -1;
+    VARIANT rc{};
+    VARIANT mean{};
+    const HRESULT rc_hr = api_->GetValue(&CODECAPI_AVEncCommonRateControlMode, &rc);
+    const HRESULT mean_hr = api_->GetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean);
+    LOG_INFO("WMF rate control readback: mode_hr=0x{:08x} mode={} mean_hr=0x{:08x} mean={} requested={}",
+             static_cast<uint32_t>(rc_hr),
+             rc_hr == S_OK && rc.vt == VT_UI4 ? int64_t(rc.ulVal) : -1,
+             static_cast<uint32_t>(mean_hr),
+             mean_hr == S_OK && mean.vt == VT_UI4 ? int64_t(mean.ulVal) : -1,
+             config_.init_bitrate);
+    VariantClear(&rc);
+    VariantClear(&mean);
     return S_OK;
   }
 
@@ -1625,18 +1637,27 @@ int WmfVideoEncoder::SetTargetBitrate(int bitrate) {
     if (!impl_->api_) return -1;
     if (impl_->quick_sync_desktop_ && bitrate == impl_->config_.init_bitrate)
       return 0;
+    HRESULT set_hr = S_OK;
     if (!impl_->bitrate_read_only_) {
-      const HRESULT hr = SetUint(impl_->api_.Get(), CODECAPI_AVEncCommonMeanBitRate,
-                                 bitrate);
-      if (impl_->quick_sync_desktop_ && hr == S_FALSE) {
+      set_hr = SetUint(impl_->api_.Get(), CODECAPI_AVEncCommonMeanBitRate,
+                       bitrate);
+      if (impl_->quick_sync_desktop_ && set_hr == S_FALSE) {
         // The MFT keeps encoding at the previous bitrate on this response.
         impl_->bitrate_read_only_ = true;
-      } else if (FAILED(hr)) {
+      } else if (FAILED(set_hr)) {
         impl_->reconfigure_ = true;
       } else {
         impl_->streaming_bitrate_ = bitrate;
       }
     }
+    VARIANT mean{};
+    const HRESULT read_hr =
+        impl_->api_->GetValue(&CODECAPI_AVEncCommonMeanBitRate, &mean);
+    LOG_INFO("WMF target bitrate update: requested={} set_hr=0x{:08x} read_hr=0x{:08x} readback={} readonly={}",
+             bitrate, static_cast<uint32_t>(set_hr), static_cast<uint32_t>(read_hr),
+             read_hr == S_OK && mean.vt == VT_UI4 ? int64_t(mean.ulVal) : -1,
+             impl_->bitrate_read_only_);
+    VariantClear(&mean);
     impl_->last_rate_change_ms_ = impl_->clock_->CurrentTimeMs();
     impl_->config_.init_bitrate = bitrate;
     impl_->UpdateBufferSize(bitrate, impl_->force_idr_);

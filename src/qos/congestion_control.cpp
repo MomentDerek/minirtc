@@ -201,7 +201,8 @@ NetworkControlUpdate CongestionControl::OnProcessInterval(ProcessInterval msg) {
     LOG_INFO("BWE state: target_bps={} raw_loss_target_bps={} "
              "delay_target_bps={} delay_state={} ack_bps={} in_alr={} "
              "limited_cause={} settled_lost={} settled_packets={} "
-             "pacing_bps={} padding_bps={} feedback={} lan_direct={}",
+             "pacing_bps={} padding_bps={} feedback={} lan_direct={} "
+             "encoding_ratio={} wire_rtt_ms={} feedback_age_ms={}",
              last_loss_based_target_rate_.bps(),
              bandwidth_estimation_->target_rate().bps(),
              delay_based_bwe_->last_estimate().bps(),
@@ -212,7 +213,10 @@ NetworkControlUpdate CongestionControl::OnProcessInterval(ProcessInterval msg) {
                  : -1,
              loss.lost, loss.packets, pacing.data_rate().bps(),
              pacing.pad_rate().bps(), first_feedback_received_,
-             lan_low_latency_policy_.active());
+             lan_low_latency_policy_.active(), encoding_rate_ratio_,
+             last_lan_wire_rtt_.IsFinite() ? last_lan_wire_rtt_.ms() : -1,
+             last_lan_feedback_time_.IsFinite()
+                 ? (msg.at_time - last_lan_feedback_time_).ms() : -1);
     probe_controller_->LogState(msg.at_time);
   }
 

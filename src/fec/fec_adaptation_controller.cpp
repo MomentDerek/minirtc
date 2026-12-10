@@ -153,7 +153,7 @@ FecAdaptationController::Update(FecMode mode, const FecNetworkSnapshot &n) {
     desired = blocked ? 0 : repair_needed ? 0.10 : std::min(ratio_, 0.05);
     reason = FecDecision::kCongested;
   } else if (mode == FecMode::kFixed) {
-    desired = 0.25;
+    desired = 0.35;
     reason = FecDecision::kFixed;
   } else if (!fresh || f.samples < 40) {
     desired = std::min(ratio_, 0.10);
@@ -167,9 +167,9 @@ FecAdaptationController::Update(FecMode mode, const FecNetworkSnapshot &n) {
               : p < 0.03  ? 0.10
               : p < 0.05  ? 0.15
               : p < 0.08  ? 0.20
-                          : 0.25;
+                          : 0.35;
     if (p >= 0.005 && (n.rtt_ms >= 100 || f.max_loss_run >= 3))
-      desired = std::min(0.25, desired + 0.05);
+      desired = std::min(0.35, desired + 0.05);
     // A short RTT gives retransmission a chance, but never disables all
     // protection solely on RTT. There is no remote playout deadline feedback.
     reason = desired == 0 ? FecDecision::kHealthy : FecDecision::kLoss;
@@ -211,7 +211,7 @@ FecProtectionConfig AllocateFecBudget(FecProtectionConfig c, int64_t bps,
                                       double measured_protection_fraction) {
   bps = std::clamp<int64_t>(bps, 0, 1000000000);
   c.source_ratio =
-      std::isfinite(c.source_ratio) ? std::clamp(c.source_ratio, 0.0, 0.25) : 0;
+      std::isfinite(c.source_ratio) ? std::clamp(c.source_ratio, 0.0, 0.35) : 0;
   fraction = std::isfinite(fraction) ? std::clamp(fraction, 0.05, 1.0) : 0.94;
   const double protection = std::clamp(
       std::max(std::isfinite(measured_protection_fraction)

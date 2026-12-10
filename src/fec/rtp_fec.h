@@ -22,7 +22,7 @@ constexpr size_t kFecMaxMediaPacket = 1148;
 constexpr size_t kFecMaxWirePacket = 1184;  // +16-byte SRTP tag <=1200
 constexpr int64_t kFecWindowMs = 150;
 constexpr size_t kFecMaxSources = 16;
-constexpr size_t kFecMaxRepairs = 4;
+constexpr size_t kFecMaxRepairs = 6;
 constexpr size_t kFecHeaderSize = 16;
 constexpr char kFecSdpAttribute[] = "a=x-minirtc-fec:rs-v1 122";
 

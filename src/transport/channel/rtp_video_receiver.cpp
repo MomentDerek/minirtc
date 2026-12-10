@@ -929,6 +929,14 @@ void RtpVideoReceiver::MaybeLogRecoveryStats(bool force) {
   const auto take = [](std::atomic<uint64_t>& counter) {
     return counter.exchange(0, std::memory_order_relaxed);
   };
+  const uint64_t assembly_frames = take(recovery_assembly_frames_);
+  const uint64_t assembly_total_ms = take(recovery_assembly_total_ms_);
+  if (assembly_frames != 0) {
+    LOG_INFO("Video frame assembly: channel={} frames={} "
+             "first_packet_to_complete_avg_ms={}",
+             log_context_, assembly_frames,
+             assembly_total_ms / assembly_frames);
+  }
   const uint64_t completed_frames = take(recovery_completed_frames_);
   const uint64_t discarded_frames = take(recovery_discarded_frames_);
   const uint64_t soft_stalls = take(recovery_soft_stalls_);
@@ -1193,6 +1201,7 @@ bool RtpVideoReceiver::Process() {
     uint32_t recovery_timestamp = 0;
     uint64_t recovery_request_generation = 0;
     bool soft_fir_avoided = false;
+    int64_t processed_frame_age_ms = 0;
     const int64_t now_ms = clock_->CurrentTime().ms();
 
     {
@@ -1207,6 +1216,7 @@ bool RtpVideoReceiver::Process() {
       recovery_timestamp = it->first;
       recovery_request_generation = it->second.request_generation;
       const int64_t frame_age_ms = now_ms - it->second.arrival_time;
+      processed_frame_age_ms = frame_age_ms;
       const int64_t assembly_limit_ms = FrameAssemblyLimitMs(it->second.is_keyframe);
       const auto missing_since =
           nack_ ? nack_->FirstMissingTime(it->second.last_sequence_number)
@@ -1404,6 +1414,10 @@ bool RtpVideoReceiver::Process() {
       OnCompleteRecoveryFrame(recovery_timestamp, completed_keyframe, now_ms,
                               recovery_request_generation);
       recovery_completed_frames_.fetch_add(1, std::memory_order_relaxed);
+      recovery_assembly_frames_.fetch_add(1, std::memory_order_relaxed);
+      recovery_assembly_total_ms_.fetch_add(
+          static_cast<uint64_t>(std::max<int64_t>(0, processed_frame_age_ms)),
+          std::memory_order_relaxed);
       if (on_receive_complete_frame_) {
         on_receive_complete_frame_(std::move(completed_frame));
       }

@@ -153,6 +153,35 @@ void VideoChannelSend::OnSentRtpPacket(
     return;
   }
 
+  if (packet->packet_type() == webrtc::RtpPacketMediaType::kVideo &&
+      packet->is_first_packet_of_frame() && packet->capture_time().IsFinite()) {
+    const int64_t now_us = clock_->CurrentTimeUs();
+    const int64_t captured_us = packet->capture_time().us();
+    if (captured_us > 0 && now_us >= captured_us &&
+        now_us - captured_us <= 5'000'000) {
+      thread_local int64_t last_first_send_log_us = 0;
+      thread_local uint64_t first_send_frames = 0;
+      thread_local int64_t first_send_total_us = 0;
+      thread_local int64_t first_send_max_us = 0;
+      const int64_t age_us = now_us - captured_us;
+      ++first_send_frames;
+      first_send_total_us += age_us;
+      first_send_max_us = std::max(first_send_max_us, age_us);
+      if (last_first_send_log_us == 0) last_first_send_log_us = now_us;
+      if (now_us - last_first_send_log_us >= 5'000'000) {
+        LOG_INFO("Video first send stages: channel={} frames={} "
+                 "capture_to_first_packet_sent_avg_ms={} max={}",
+                 channel_name_, first_send_frames,
+                 first_send_total_us / static_cast<int64_t>(first_send_frames) / 1000,
+                 first_send_max_us / 1000);
+        last_first_send_log_us = now_us;
+        first_send_frames = 0;
+        first_send_total_us = 0;
+        first_send_max_us = 0;
+      }
+    }
+  }
+
   // The pacer callback has assigned the final sequence number and send-time
   // extension, and the media datagram has been sent successfully. Protect these
   // exact plaintext bytes, then enqueue repairs through the same pacer/SRTP

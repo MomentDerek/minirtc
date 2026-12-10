@@ -954,8 +954,8 @@ bool IceTransport::HandleExtendedReport(const RtcpCommonHeader& block) {
               arrival_us - clock_->NtpToUtcTimeUs(*report.reference_time) -
               *rtt / 2;
           ice_transport_controller_->OnTransportClockOffset(offset_us, *rtt);
-          LOG_DEBUG("Transport timing: peer={} rtt_ms={} clock_offset_us={} "
-                    "calibrated=true", remote_user_id_, *rtt / 1000.0, offset_us);
+          LOG_INFO("Transport timing: peer={} rtt_ms={} clock_offset_us={} "
+                   "calibrated=true", remote_user_id_, *rtt / 1000.0, offset_us);
         } else {
           LOG_DEBUG("Transport timing: peer={} rtt_ms={} calibrated=false",
                     remote_user_id_, *rtt / 1000.0);

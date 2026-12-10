@@ -167,7 +167,7 @@ FecSymbols RtpFecSender::Flush(uint32_t repair_ssrc, int64_t now_ms) {
   }
   const double ratio = std::min(config_.source_ratio, block_config_.source_ratio);
   const double block_ratio = keyframe_ && block_config_.keyframe_priority && ratio > 0
-                                 ? std::min(0.25, ratio + 0.05) : ratio;
+                                 ? std::min(0.35, ratio + 0.05) : ratio;
   size_t repair_count =
       std::min({kFecMaxRepairs, size_t(std::ceil(pending.size() * block_ratio)),
                 size_t(credit_bytes_ / (wire_size + 64))});

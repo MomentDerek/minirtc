@@ -191,6 +191,18 @@ std::unique_ptr<MediaCodec> VideoEncoderFactory::CreateWindowsDefaultEncoder(
 std::unique_ptr<MediaCodec> VideoEncoderFactory::CreateWindowsFallbackEncoder(
     std::shared_ptr<SystemClock> clock, const MediaCodecConfig& config,
     VideoCodecType codec_type) {
+#if defined(MINIRTC_USE_AMF)
+  char disable_amf[2] = {};
+  if (GetEnvironmentVariableA("CROSSDESK_DISABLE_AMF_FALLBACK", disable_amf,
+                              sizeof(disable_amf)) == 0) {
+    // The AMD WMF MFT accepts the requested mean bitrate but can still output
+    // several times that amount. AMF's CBR path follows the target closely.
+    if (auto encoder = CreateAmfVideoEncoder(clock, codec_type, nullptr, config)) {
+      LOG_INFO("Using AMD AMF encoder for the capture fallback path");
+      return encoder;
+    }
+  }
+#endif
   if (auto encoder = TryInitEncoder(
           std::make_unique<WmfVideoEncoder>(clock, codec_type), config)) {
     return encoder;

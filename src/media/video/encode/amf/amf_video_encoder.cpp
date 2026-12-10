@@ -172,6 +172,14 @@ class AmfVideoEncoder final : public MediaCodec {
     bitrate = ClampEncoderTargetBitrate(bitrate, config_.max_bitrate);
     if (!component_ || component_->SetProperty(properties_.bitrate, amf_int64(bitrate)) != AMF_OK)
       return -1;
+    if (codec_ == VideoCodecType::H265) {
+      amf_int64 applied_target = -1;
+      amf_int64 peak = -1;
+      component_->GetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, &applied_target);
+      component_->GetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, &peak);
+      LOG_INFO("AMF HEVC target update: requested={} applied={} peak={}", bitrate,
+               static_cast<int64_t>(applied_target), static_cast<int64_t>(peak));
+    }
     config_.init_bitrate = bitrate;
     return 0;
   }
@@ -361,6 +369,17 @@ class AmfVideoEncoder final : public MediaCodec {
         !SetProperty(component, properties_.frame_size, AMFConstructSize(width, height)) ||
         !SetProperty(component, properties_.gop, amf_int64(gop)))
       return false;
+    if (codec_ == VideoCodecType::H265) {
+      char disable_hrd[2] = {};
+      const bool hrd_enabled =
+          GetEnvironmentVariableA("CROSSDESK_AMF_DISABLE_HRD", disable_hrd,
+                                  sizeof(disable_hrd)) == 0;
+      if (hrd_enabled) {
+        // Without HRD enforcement AMD may treat CBR like unconstrained VBR and
+        // overshoot the requested desktop target by several times.
+        SetProperty(component, AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, true);
+      }
+    }
     if (config_.video_content_type == MiniRtcVideoContentType::ScreenContent)
       SetProperty(component, properties_.filler_data, false);
     // The capture GPU converter and libyuv's CPU path produce studio-range BT.601.
@@ -384,6 +403,16 @@ class AmfVideoEncoder final : public MediaCodec {
       return false;
     }
     component->SetProperty(properties_.query_timeout, amf_int64(4));
+    if (codec_ == VideoCodecType::H265) {
+      amf_int64 target = -1, peak = -1, vbv = -1, hrd = -1;
+      component->GetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, &target);
+      component->GetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, &peak);
+      component->GetProperty(AMF_VIDEO_ENCODER_HEVC_VBV_BUFFER_SIZE, &vbv);
+      component->GetProperty(AMF_VIDEO_ENCODER_HEVC_ENFORCE_HRD, &hrd);
+      LOG_INFO("AMF HEVC rate control: target={} peak={} vbv={} hrd={} fps={} size={}x{}",
+               static_cast<int64_t>(target), static_cast<int64_t>(peak),
+               static_cast<int64_t>(vbv), static_cast<int64_t>(hrd), fps, width, height);
+    }
     if (!poll_timer_.IsValid())
       poll_timer_.Attach(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                TIMER_MODIFY_STATE | SYNCHRONIZE));

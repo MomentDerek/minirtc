@@ -277,6 +277,8 @@ class RtpVideoReceiver : public ThreadBase {
   std::unique_ptr<NackRequester> nack_;
 
   std::atomic<uint64_t> recovery_completed_frames_{0};
+  std::atomic<uint64_t> recovery_assembly_frames_{0};
+  std::atomic<uint64_t> recovery_assembly_total_ms_{0};
   std::atomic<uint64_t> recovery_discarded_frames_{0};
   std::atomic<uint64_t> recovery_soft_stalls_{0};
   std::atomic<uint64_t> recovery_hard_timeouts_{0};
